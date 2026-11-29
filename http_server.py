@@ -3,9 +3,11 @@ LAN File Drop - 컴퓨터네트워크 HW2 (소켓 프로그래밍 팀 프로젝�
 HTTP 서버 (B: 내 이름)
 - TCP 소켓으로 HTTP/1.1 요청을 받아 파일을 보내준다.
 - Range 요청(RFC 9110)을 지원해서 끊긴 지점부터 이어받을 수 있다.
+- 접속마다 스레드를 하나씩 만들어 여러 명을 동시에 처리한다.
 """
 import os
 import socket
+import threading
 
 from config import HTTP_PORT, SHARE_DIR
 from http_common import recv_headers, parse_request, parse_range
@@ -47,7 +49,6 @@ def handle_get_file(conn, path, headers):
 
     size = os.path.getsize(file_path)
 
-    # --- 4단계: Range 헤더 보고 보낼 구간 정하기 ---
     r = parse_range(headers.get("range"), size)
 
     if r == "invalid":
@@ -88,7 +89,33 @@ def handle_get_file(conn, path, headers):
             conn.sendall(chunk)
             remaining -= len(chunk)
 
-    print(f"[server] {status}  bytes {start}-{end}/{size} 전송 완료")
+    name = threading.current_thread().name
+    print(f"[{name}] {status}  bytes {start}-{end}/{size} 전송 완료")
+
+
+def handle_client(conn, addr):
+    """손님 한 명을 처리한다. 스레드 하나가 이 함수를 맡아서 실행한다."""
+    name = threading.current_thread().name
+    try:
+        conn.settimeout(30)
+
+        head, rest = recv_headers(conn)
+        if head is None:
+            return
+        method, path, version, headers = parse_request(head)
+        print(f"[{name}] {addr} {method} {path}  Range={headers.get('range')}")
+
+        if method == "GET" and path.startswith("/files/"):
+            handle_get_file(conn, path, headers)
+        else:
+            send_error(conn, "404 Not Found")
+
+    except ValueError:
+        send_error(conn, "400 Bad Request")
+    except (ConnectionError, TimeoutError) as e:
+        print(f"[{name}] 연결 끊김 또는 시간 초과: {e}")
+    finally:
+        conn.close()
 
 
 def main():
@@ -101,24 +128,13 @@ def main():
 
     while True:
         conn, addr = listen_sock.accept()
-        print(f"[server] connection from {addr}")
-
-        head, rest = recv_headers(conn)
-        if head is None:
-            conn.close()
-            continue
-        method, path, version, headers = parse_request(head)
-        print(f"[server] {method} {path}  Range={headers.get('range')}")
-
-        try:
-            if method == "GET" and path.startswith("/files/"):
-                handle_get_file(conn, path, headers)
-            else:
-                send_error(conn, "404 Not Found")
-        except ConnectionError as e:
-            print(f"[server] 전송 중 연결 끊김: {e}")
-        finally:
-            conn.close()
+        t = threading.Thread(
+            target=handle_client,
+            args=(conn, addr),
+            daemon=True,
+        )
+        t.start()
+        print(f"[server] {addr} 접속 → {t.name} 배정 (일하는 직원 {threading.active_count() - 1}명)")
 
 
 if __name__ == "__main__":
