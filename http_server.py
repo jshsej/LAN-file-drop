@@ -1,13 +1,14 @@
 """
 LAN File Drop - 컴퓨터네트워크 HW2 (소켓 프로그래밍 팀 프로젝트)
-HTTP 서버 (B: 내 이름)
+HTTP 서버
 - TCP 소켓으로 HTTP/1.1 요청을 받아 파일을 보내준다.
 """
 import socket
 
-from config import HTTP_PORT    # 공통 설정에서 포트 번호 8080 가져오기
+from config import HTTP_PORT
+from http_common import recv_headers, parse_request   # 2단계: 내가 만든 도구
 
-HOST = "0.0.0.0"   # 이 컴퓨터로 오는 모든 접속 받기
+HOST = "0.0.0.0"
 
 
 def main():
@@ -21,15 +22,17 @@ def main():
         conn, addr = listen_sock.accept()
         print(f"[server] connection from {addr}")
 
-        data = b""
-        while b"\r\n\r\n" not in data:
-            chunk = conn.recv(4096)
-            if not chunk:
-                break
-            data += chunk
-        print(data.decode(errors="replace"))
+        # --- 2단계: 요청을 받아서 잘라 읽기 ---
+        head, rest = recv_headers(conn)
+        if head is None:               # 요청 없이 연결이 끊김 → 닫고 다음 손님
+            conn.close()
+            continue
+        method, path, version, headers = parse_request(head)
+        print(f"[server] 메서드={method}  경로={path}  버전={version}")
+        print(f"[server] Range 헤더={headers.get('range')}")
+        # ------------------------------------
 
-        body = b"hello from B server\n"
+        body = f"you asked for {path}\n".encode()   # 요청한 경로를 그대로 돌려줌
         header = (
             "HTTP/1.1 200 OK\r\n"
             f"Content-Length: {len(body)}\r\n"
