@@ -193,7 +193,7 @@ class FileDropUI:
                 finish(False)
                 return
             remain.config(text=f"{left}초 후 자동 거절")
-            win.after(500, tick)
+            self.root.after(500, tick)  # 수락 창이 닫힌 뒤에도 done을 검사하고 안전하게 마치도록 한다.
         tick()
         # 메인 창 가운데에 띄우기
         win.update_idletasks()

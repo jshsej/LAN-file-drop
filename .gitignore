@@ -6,3 +6,6 @@ shared2/
 .vscode/
 .idea/
 *.zip
+downloads/
+*.part.json
+*.part.json.tmp
