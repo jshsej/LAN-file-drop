@@ -31,3 +31,44 @@ def parse_request(head):
             headers[name.strip().lower()] = value.strip()
 
     return method, path, version, headers
+
+def parse_range(range_value, size):
+    """
+    Range 헤더를 해석해서 보낼 구간을 정한다. (RFC 9110)
+      - (start, end) : 이 구간을 206으로 보내기 (end 포함)
+      - None         : Range가 없거나 형식이 이상함 → 전체를 200으로 보내기
+      - "invalid"    : 범위가 파일 밖 → 416 보내기
+    """
+    # Range 헤더가 없거나 "bytes="로 시작하지 않으면 무시
+    if not range_value or not range_value.startswith("bytes="):
+        return None
+
+    spec = range_value[len("bytes="):].strip()   # "bytes=10-" → "10-"
+
+    if "," in spec:          # "0-4,10-14"처럼 여러 구간 요청은 지원하지 않음 → 전체 보내기
+        return None
+
+    start_str, dash, end_str = spec.partition("-")   # "10-" → "10", "-", ""
+    if dash == "":           # "-"가 아예 없으면 형식 오류 → 무시
+        return None
+
+    try:
+        if start_str == "":
+            # "bytes=-5" : 마지막 5바이트
+            length = int(end_str)
+            if length <= 0:
+                return "invalid"
+            start = max(size - length, 0)
+            end = size - 1
+        else:
+            # "bytes=10-4" 또는 "bytes=10-" (끝이 없으면 파일 끝까지)
+            start = int(start_str)
+            end = int(end_str) if end_str else size - 1
+    except ValueError:       # 숫자가 아닌 글자가 들어옴 → 무시
+        return None
+
+    if start >= size or start > end:   # 파일 밖이거나 시작이 끝보다 뒤
+        return "invalid"
+
+    end = min(end, size - 1)           # 끝이 파일보다 길면 파일 끝으로 줄이기
+    return start, end
