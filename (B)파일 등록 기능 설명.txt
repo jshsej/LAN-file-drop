@@ -1,0 +1,9 @@
+A (UI):
+http_server.start_server_in_background(on_offer=팝업함수)로 서버 키기
+팝업함수는 offer dict(name, size, sender_ip, port, file_id)를 받아서 수락이면 True, 거절이면 False를 돌려주면 됨 사용자가 누를 때까지 기다려도 괜찮다(서버 스레드에서 호출됨).
+
+C (클라이언트):
+file_id = http_server.register_file(경로)로 보낼 파일 등록
+상대 서버에 POST /offer 보내기. 본문은 JSON: {"name", "size", "sha256", "file_id", "port"} (port는 내 HTTP_PORT)
+응답이 200이면 수락, 403이면 거절. 본문은 {"accepted": true/false}
+수락되면 받는 쪽이 GET /files/<file_id>로 Range 요청해서 가져감

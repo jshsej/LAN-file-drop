@@ -1,20 +1,48 @@
 """
 LAN File Drop - 컴퓨터네트워크 HW2 (소켓 프로그래밍 팀 프로젝트)
-HTTP 서버 (B: 내 이름)
+HTTP 서버 담당 : 지시현 (B)
 - TCP 소켓으로 HTTP/1.1 요청을 받아 파일을 보내준다.
 - Range 요청(RFC 9110)을 지원해서 끊긴 지점부터 이어받을 수 있다.
 - 접속마다 스레드를 하나씩 만들어 여러 명을 동시에 처리한다.
+- POST /offer 로 전송 제안을 받고, 수락(200) / 거절(403)로 답한다.
+
+다른 모듈에서 쓰는 법:
+    import http_server
+    http_server.start_server_in_background(on_offer=팝업함수)   # 서버 켜기
+    file_id = http_server.register_file("보낼/파일/경로")        # 보낼 파일 등록
 """
+import json
 import os
 import socket
 import threading
+import uuid
 
 from config import HTTP_PORT, SHARE_DIR
-from http_common import recv_headers, parse_request, parse_range
+from http_common import recv_headers, parse_request, parse_range, recv_body
 
 HOST = "0.0.0.0"
+MAX_OFFER_SIZE = 64 * 1024
+
+# ---------------- 보낼 파일 등록 목록 ----------------
+_files = {}
+_files_lock = threading.Lock()
 
 
+def register_file(path):
+    """보낼 파일을 등록하고 file_id를 돌려준다. (C의 클라이언트가 offer 보내기 전에 호출)"""
+    file_id = uuid.uuid4().hex
+    with _files_lock:
+        _files[file_id] = path
+    return file_id
+
+
+def lookup_file(file_id):
+    """file_id로 등록된 파일 경로를 찾는다. 없으면 None."""
+    with _files_lock:
+        return _files.get(file_id)
+
+
+# ---------------- 응답 보내기 ----------------
 def send_response(conn, status, headers, body=b""):
     """상태 줄 + 헤더들 + 빈 줄 (+ 본문)을 보낸다."""
     lines = [f"HTTP/1.1 {status}"]
@@ -34,15 +62,19 @@ def send_error(conn, status):
     }, body)
 
 
+# ---------------- GET /files/<id> ----------------
 def handle_get_file(conn, path, headers):
-    """GET /files/<이름> → 200(전체) / 206(일부) / 416(범위 오류) / 404 / 400"""
+    """GET /files/<id> → 200(전체) / 206(일부) / 416(범위 오류) / 404 / 400"""
     file_id = path[len("/files/"):]
 
     if file_id == "" or "/" in file_id or "\\" in file_id or ".." in file_id:
         send_error(conn, "400 Bad Request")
         return
 
-    file_path = os.path.join(SHARE_DIR, file_id)
+    file_path = lookup_file(file_id)
+    if file_path is None:
+        file_path = os.path.join(SHARE_DIR, file_id)
+
     if not os.path.isfile(file_path):
         send_error(conn, "404 Not Found")
         return
@@ -93,6 +125,58 @@ def handle_get_file(conn, path, headers):
     print(f"[{name}] {status}  bytes {start}-{end}/{size} 전송 완료")
 
 
+# ---------------- POST /offer ----------------
+def handle_offer(conn, addr, headers, rest):
+    """POST /offer → 받는 사람에게 물어보고 수락이면 200, 거절이면 403"""
+    cl = headers.get("content-length")
+    if cl is None:
+        send_error(conn, "411 Length Required")
+        return
+    try:
+        length = int(cl)
+    except ValueError:
+        send_error(conn, "400 Bad Request")
+        return
+    if length < 0 or length > MAX_OFFER_SIZE:
+        send_error(conn, "413 Content Too Large")
+        return
+
+    body = recv_body(conn, rest, length)
+
+    try:
+        offer = json.loads(body.decode("utf-8"))
+        offer["name"] = str(offer["name"])
+        offer["size"] = int(offer["size"])
+        offer["file_id"] = str(offer["file_id"])
+        offer["port"] = int(offer["port"])
+    except (ValueError, KeyError, TypeError):
+        send_error(conn, "400 Bad Request")
+        return
+
+    offer["sender_ip"] = addr[0]
+
+    accepted = _on_offer(offer)
+
+    reply = json.dumps({"accepted": accepted}).encode()
+    status = "200 OK" if accepted else "403 Forbidden"
+    send_response(conn, status, {
+        "Content-Type": "application/json",
+        "Content-Length": len(reply),
+        "Connection": "close",
+    }, reply)
+
+
+def default_on_offer(offer):
+    """UI가 없을 때 쓰는 기본 동작: 로그만 찍고 자동 수락 (테스트용)"""
+    print(f"[offer] {offer['sender_ip']} 가 '{offer['name']}' "
+          f"({offer['size']} bytes) 를 보내려 함 → 자동 수락")
+    return True
+
+
+_on_offer = default_on_offer
+
+
+# ---------------- 손님 한 명 처리 (스레드) ----------------
 def handle_client(conn, addr):
     """손님 한 명을 처리한다. 스레드 하나가 이 함수를 맡아서 실행한다."""
     name = threading.current_thread().name
@@ -107,6 +191,8 @@ def handle_client(conn, addr):
 
         if method == "GET" and path.startswith("/files/"):
             handle_get_file(conn, path, headers)
+        elif method == "POST" and path == "/offer":
+            handle_offer(conn, addr, headers, rest)
         else:
             send_error(conn, "404 Not Found")
 
@@ -118,7 +204,12 @@ def handle_client(conn, addr):
         conn.close()
 
 
-def main():
+# ---------------- 서버 시작 ----------------
+def run_server(on_offer=default_on_offer):
+    """서버를 켜고 계속 손님을 받는다. on_offer = 수락 여부를 물어보는 함수"""
+    global _on_offer
+    _on_offer = on_offer
+
     os.makedirs(SHARE_DIR, exist_ok=True)
     listen_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listen_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -128,14 +219,17 @@ def main():
 
     while True:
         conn, addr = listen_sock.accept()
-        t = threading.Thread(
-            target=handle_client,
-            args=(conn, addr),
-            daemon=True,
-        )
+        t = threading.Thread(target=handle_client, args=(conn, addr), daemon=True)
         t.start()
         print(f"[server] {addr} 접속 → {t.name} 배정 (일하는 직원 {threading.active_count() - 1}명)")
 
 
+def start_server_in_background(on_offer=default_on_offer):
+    """main.py에서 쓰기 좋게 서버를 별도 스레드로 켠다."""
+    t = threading.Thread(target=run_server, args=(on_offer,), daemon=True)
+    t.start()
+    return t
+
+
 if __name__ == "__main__":
-    main()
+    run_server()

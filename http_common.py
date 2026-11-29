@@ -72,3 +72,18 @@ def parse_range(range_value, size):
 
     end = min(end, size - 1)           # 끝이 파일보다 길면 파일 끝으로 줄이기
     return start, end
+
+def recv_body(conn, rest, length):
+    """
+    본문을 정확히 length 바이트만큼 읽는다.
+    rest = 헤더를 읽을 때 같이 딸려온 본문 앞부분 (recv_headers가 돌려준 값)
+    """
+    body = rest
+    while len(body) < length:
+        chunk = conn.recv(min(64 * 1024, length - len(body)))
+        if not chunk:                     # 본문을 다 받기 전에 끊김
+            raise ConnectionError("body incomplete")
+        body += chunk
+    return body[:length]
+
+    
