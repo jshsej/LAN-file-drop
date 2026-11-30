@@ -11,6 +11,7 @@ HTTP 서버 담당 : 지시현 (B)
     http_server.start_server_in_background(on_offer=팝업함수)   # 서버 켜기
     file_id = http_server.register_file("보낼/파일/경로")        # 보낼 파일 등록
 """
+import hashlib
 import json
 import os
 import socket
@@ -62,9 +63,33 @@ def send_error(conn, status):
     }, body)
 
 
+# ---------------- ETag (C 통합 시 추가) ----------------
+_etag_cache = {}
+_etag_lock = threading.Lock()
+
+
+def file_etag(file_path):
+    """파일 내용의 SHA-256을 큰따옴표로 감싼 강한 ETag. (경로, 크기, 수정 시각)이 같으면 다시 계산하지 않는다."""
+    st = os.stat(file_path)
+    key = (os.path.abspath(file_path), st.st_size, st.st_mtime_ns)
+    with _etag_lock:
+        if key in _etag_cache:
+            return _etag_cache[key]
+    digest = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        for chunk in iter(lambda: f.read(64 * 1024), b""):
+            digest.update(chunk)
+    etag = f'"{digest.hexdigest()}"'
+    with _etag_lock:
+        _etag_cache[key] = etag
+    return etag
+
+
 # ---------------- GET /files/<id> ----------------
-def handle_get_file(conn, path, headers):
-    """GET /files/<id> → 200(전체) / 206(일부) / 416(범위 오류) / 404 / 400"""
+def handle_get_file(conn, path, headers, share_dir=None, progress=None):
+    """GET /files/<id> → 200(전체) / 206(일부) / 416(범위 오류) / 404 / 400
+    share_dir: 파일을 찾을 공유 폴더 (없으면 config의 SHARE_DIR)
+    progress : progress(보낸 바이트, 전체 크기)로 진행률을 알려 줄 함수 (선택)"""
     file_id = path[len("/files/"):]
 
     if file_id == "" or "/" in file_id or "\\" in file_id or ".." in file_id:
@@ -73,15 +98,22 @@ def handle_get_file(conn, path, headers):
 
     file_path = lookup_file(file_id)
     if file_path is None:
-        file_path = os.path.join(SHARE_DIR, file_id)
+        file_path = os.path.join(share_dir or SHARE_DIR, file_id)
 
     if not os.path.isfile(file_path):
         send_error(conn, "404 Not Found")
         return
 
     size = os.path.getsize(file_path)
+    etag = file_etag(file_path)
 
-    r = parse_range(headers.get("range"), size)
+    range_value = headers.get("range")
+    # If-Range(RFC 9110 §13.1.5): ETag가 다르면 Range를 무시하고 전체를 200으로 보낸다.
+    if_range = headers.get("if-range")
+    if range_value and if_range is not None and if_range != etag:
+        range_value = None
+
+    r = parse_range(range_value, size)
 
     if r == "invalid":
         send_response(conn, "416 Range Not Satisfiable", {
@@ -104,6 +136,7 @@ def handle_get_file(conn, path, headers):
         "Content-Type": "application/octet-stream",
         "Content-Length": length,
         "Accept-Ranges": "bytes",
+        "ETag": etag,
         "Connection": "close",
     }
     if status.startswith("206"):
@@ -120,6 +153,8 @@ def handle_get_file(conn, path, headers):
                 break
             conn.sendall(chunk)
             remaining -= len(chunk)
+            if progress:
+                progress(end + 1 - remaining, size)
 
     name = threading.current_thread().name
     print(f"[{name}] {status}  bytes {start}-{end}/{size} 전송 완료")
