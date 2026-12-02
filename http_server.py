@@ -14,6 +14,7 @@ HTTP 서버 담당 : 지시현 (B)
 import hashlib
 import json
 import os
+import re
 import socket
 import threading
 import uuid
@@ -23,6 +24,7 @@ from http_common import recv_headers, parse_request, parse_range, recv_body
 
 HOST = "0.0.0.0"
 MAX_OFFER_SIZE = 64 * 1024
+FILE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 # ---------------- 보낼 파일 등록 목록 ----------------
 _files = {}
@@ -92,7 +94,9 @@ def handle_get_file(conn, path, headers, share_dir=None, progress=None):
     progress : progress(보낸 바이트, 전체 크기)로 진행률을 알려 줄 함수 (선택)"""
     file_id = path[len("/files/"):]
 
-    if file_id == "" or "/" in file_id or "\\" in file_id or ".." in file_id:
+    # file_id는 uuid4().hex라서 영문·숫자·_- 만 허용한다.
+    # ("/", ".." 만 막으면 Windows에서 "C:main.py" 같은 드라이브 경로로 공유 폴더 밖 파일을 읽을 수 있다)
+    if not FILE_ID_RE.fullmatch(file_id):
         send_error(conn, "400 Bad Request")
         return
 
