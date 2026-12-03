@@ -243,10 +243,8 @@ def handle_client(conn, addr):
         conn.close()
 
 
-# ---------------- 서버 시작 ----------------
-def run_server(on_offer=default_on_offer):
-    """서버를 켜고 계속 손님을 받는다. on_offer = 수락 여부를 물어보는 함수"""
-    global _on_offer
+def run_server(on_offer=default_on_offer): # 서버를 켜고 계속 손님을 받습니다.
+    global _on_offer # on_offer = 수락 여부를 물어보는 함수입니다.
     _on_offer = on_offer
 
     os.makedirs(SHARE_DIR, exist_ok=True)
@@ -263,8 +261,7 @@ def run_server(on_offer=default_on_offer):
         print(f"[server] {addr} 접속 → {t.name} 배정 (일하는 직원 {threading.active_count() - 1}명)")
 
 
-def start_server_in_background(on_offer=default_on_offer):
-    """main.py에서 쓰기 좋게 서버를 별도 스레드로 켠다."""
+def start_server_in_background(on_offer=default_on_offer): # main.py에서 쓰기 좋게 서버를 별도 스레드로 켭니다.
     t = threading.Thread(target=run_server, args=(on_offer,), daemon=True)
     t.start()
     return t
