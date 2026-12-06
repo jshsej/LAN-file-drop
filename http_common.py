@@ -41,7 +41,7 @@ def parse_range(range_value, size): # 파일의 바이트 시작과 끝을 계�
         return None # 전체를 보냅니다.
 
     start_str, dash, end_str = spec.partition("-") # -를 기준으로 앞, - , 뒤 3조각으로 나눕니다.
-    if dash == "": # "-"가 아예 없으면 형식 오류이므로
+    if dash == "": # "-"가 아예 없으면 형식 오류이므로 
         return None # 전체를 보냅니다.
 
     try:
