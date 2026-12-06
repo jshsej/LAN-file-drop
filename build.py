@@ -1,4 +1,3 @@
-# Windows와 macOS에서 함께 사용하는 간단한 빌드 스크립트
 # Windows는 python build.py, macOS는 python3 build.py로 사용
 
 import argparse
@@ -7,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent  # 실행한 위치와 관계없이 프로젝트 폴더를 사용
+ROOT = Path(__file__).resolve().parent
 
 
 def main():
@@ -33,12 +32,12 @@ def main():
     if args.command == "build":
         return 0
 
-    # ------ 프로그램 실행 또는 테스트 ------
+    # ------ <프로그램 실행 또는 테스트> ------
     if args.command == "run":
         command = [sys.executable, "main.py", *args.args]
     else:
         command = [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"]
-    return subprocess.run(command, cwd=ROOT).returncode  # 같은 Python을 사용하고 오류 코드도 전달한다.
+    return subprocess.run(command, cwd=ROOT).returncode  
 
 
 if __name__ == "__main__":
