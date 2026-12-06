@@ -1,20 +1,20 @@
 [팀 구성 및 역할]
-최보광 : 
+최보광 : A 파트 - 기기 발견(mDNS) + 화면(UI)
 지시현 : 
 김인하 : 
 
 
 [파일]
-config.py : 
-discovery.py : 
+config.py : 공통 설정값 (멀티캐스트 주소/포트, 알림 주기, TTL, HTTP 포트)
+discovery.py : UDP 멀티캐스트(224.0.0.251:5353)로 5초마다 내 존재를 알리고 다른 기기를 찾아 목록을 관리. 15초 동안 알림이 없거나 종료 알림(TTL 0)을 받으면 목록에서 삭제
 
 http_client.py : 
 http_common.py : 
 http_server.py : 
 
 main.py : 
-mdns_packet.py : 
-ui.py : 
+mdns_packet.py : mDNS 패킷(헤더, PTR/SRV/TXT/A 레코드)을 struct로 바이트 단위로 직접 만들고 해석. 이름 압축 포인터 처리
+ui.py : tkinter 화면 (기기 목록, 파일 보내기 버튼, 받기 수락 창, 전송 진행률). 다른 스레드의 요청은 큐에 넣고 메인 스레드에서 처리
 
 [실행을 위한 명령어]
 실행 명령 : python build.py run
