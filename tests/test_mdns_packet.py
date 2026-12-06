@@ -25,11 +25,10 @@ class TestNames(unittest.TestCase):
         self.assertEqual(end, len(raw))
 
     def test_compression_pointer(self):
-        # 위치 0: "local" / 위치 7: "_tcp" + 포인터(->0)  => "_tcp.local"
         data = b"\x05local\x00" + b"\x04_tcp\xc0\x00"
         labels, end = mp.decode_labels(data, 7)
         self.assertEqual(labels, ["_tcp", "local"])
-        self.assertEqual(end, len(data))        # 포인터 다음 위치로 돌아와야 함
+        self.assertEqual(end, len(data))
 
 
 class TestMessages(unittest.TestCase):
@@ -51,7 +50,6 @@ class TestMessages(unittest.TestCase):
         self.assertTrue(all(r["ttl"] == 15 for r in msg["records"]))
 
     def test_cache_flush_bits(self):
-        # 보낼 때 PTR 은 cache-flush 꺼짐, SRV/TXT/A 는 켜짐
         data = mp.build_announce("x", SERVICE, "h.local", "10.0.0.1", 1, {"id": "1"}, ttl=1)
         off, classes = 12, []
         for _ in range(4):
@@ -71,7 +69,6 @@ class TestMessages(unittest.TestCase):
         self.assertEqual((flags, qd, an), (0x8400, 0, 4))
 
     def test_truncated_packet_raises(self):
-        # 잘린 패킷은 예외가 나야 discovery.py 가 잡아서 무시할 수 있다
         data = mp.build_announce("x", SERVICE, "h.local", "10.0.0.1", 1, {"id": "1"}, ttl=1)
         with self.assertRaises((IndexError, struct.error)):
             mp.parse_message(data[:30])

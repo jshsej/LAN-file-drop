@@ -1,23 +1,7 @@
 """
 LAN File Drop - 컴퓨터네트워크 HW2
 담당: 최보광 (A: 디스커버리 + UI)
-
-tkinter UI: 피어 목록, 파일 보내기, 받기 수락 창, 전송 진행률.
-
-[스레드 규칙]
-tkinter 는 메인 스레드에서만 다뤄야 한다. 그런데 수락 요청(서버 스레드)과
-진행률(다운로드 스레드)은 다른 스레드에서 온다. 그래서 다른 스레드는 할 일을
-큐에 넣기만 하고, 메인 스레드가 100ms 마다 큐를 비우며 화면을 바꾼다.
-  - ask_accept(), update_progress(), set_status() 는 다른 스레드에서 불러도 안전하다.
-
-다른 모듈과 연결 (main.py):
-  ui = FileDropUI(my_name, get_peers=discovery.peers, on_send=client.send_file)
-  http.on_offer = ui.ask_accept
-  client.on_progress = ui.update_progress
-  ui.run()                                    # 메인 스레드에서 마지막에
-
-단독 실행 (가짜 피어/전송으로 화면만 확인):
-  python ui.py
+tkinter UI (단독 실행 시 데모: python ui.py)
 """
 import queue
 import threading
@@ -35,11 +19,11 @@ def human_size(n):
 
 class FileDropUI:
     def __init__(self, my_name, get_peers, on_send, on_close=None):
-        self.get_peers = get_peers          # () -> 피어 목록
-        self.on_send = on_send              # (peer, path) -> None, 별도 스레드에서 호출됨
+        self.get_peers = get_peers
+        self.on_send = on_send
         self.on_close = on_close
-        self.q = queue.Queue()              # 다른 스레드 -> 메인 스레드 작업 큐
-        self.rows = {}                      # 전송 key -> 진행률 위젯
+        self.q = queue.Queue()  # 다른 스레드 -> 메인 스레드
+        self.rows = {}
         self.peer_by_id = {}
 
         self.root = tk.Tk()
@@ -49,8 +33,6 @@ class FileDropUI:
         self.build(my_name)
         self.root.after(100, self.drain_queue)
         self.root.after(200, self.refresh_peers)
-
-    # ------------------------------------------------------------ 화면 구성
 
     def build(self, my_name):
         ttk.Label(self.root, text=f"내 이름: {my_name}", font=("", 11, "bold")).pack(anchor="w", padx=10, pady=6)
@@ -72,26 +54,22 @@ class FileDropUI:
         self.status = ttk.Label(self.root, text="준비", relief="sunken", anchor="w")
         self.status.pack(fill="x", side="bottom")
 
-    # ------------------------------------------------------------ 다른 스레드가 부르는 함수
-
+    # 아래 세 함수는 다른 스레드에서 호출됨
     def ask_accept(self, offer):
-        """받기 수락 여부를 묻고 True/False 반환. 서버 스레드에서 부르고, 사용자가 답할 때까지 기다린다.
-        offer = {"from": 보낸 사람 이름, "name": 파일 이름, "size": 바이트, ...}"""
         done = threading.Event()
         result = {"ok": False}
 
-        def ask():                          # 메인 스레드에서 실행됨
+        def ask():
             msg = (f"{offer.get('from', '알 수 없음')}님이 파일을 보내려 합니다.\n\n"
                    f"{offer.get('name')}  ({human_size(offer.get('size', 0))})\n\n받으시겠습니까?")
             result["ok"] = messagebox.askyesno("파일 받기", msg, parent=self.root)
             done.set()
 
         self.q.put(ask)
-        done.wait()                          # 사용자가 버튼을 누를 때까지 이 스레드는 대기
+        done.wait()
         return result["ok"]
 
     def update_progress(self, key, label, received, total):
-        """key: 전송마다 고유한 값(file_id 등), label: 화면에 보일 이름"""
         self.q.put(lambda: self.set_progress(key, label, received, total))
 
     def set_status(self, text):
@@ -100,15 +78,12 @@ class FileDropUI:
     def run(self):
         self.root.mainloop()
 
-    # ------------------------------------------------------------ 메인 스레드에서 실행
-
     def drain_queue(self):
         while not self.q.empty():
             self.q.get()()
         self.root.after(100, self.drain_queue)
 
     def refresh_peers(self):
-        """1초마다 피어 목록을 다시 그린다. 선택해 둔 피어는 유지한다."""
         selected = self.tree.selection()
         peers = self.get_peers()
         self.tree.delete(*self.tree.get_children())
@@ -133,7 +108,6 @@ class FileDropUI:
         if not path:
             return
         self.status.config(text=f"{peer['name']}에게 전송 요청 중...")
-        # 해시 계산·네트워크는 오래 걸리니 별도 스레드에서 (메인 스레드에서 하면 화면이 멈춤)
         threading.Thread(target=self.safe_send, args=(peer, path), daemon=True).start()
 
     def safe_send(self, peer, path):
@@ -144,7 +118,7 @@ class FileDropUI:
 
     def set_progress(self, key, label, received, total):
         row = self.rows.get(key)
-        if row is None:                      # 처음 보는 전송이면 줄을 하나 만든다
+        if row is None:
             frame = ttk.Frame(self.xfer_box, padding=(6, 4))
             frame.pack(fill="x")
             ttk.Label(frame, text=label, width=28, anchor="w").pack(side="left")
@@ -165,8 +139,6 @@ class FileDropUI:
             self.on_close()
         self.root.destroy()
 
-
-# ---------------------------------------------------------------- 단독 실행 (데모)
 
 def demo():
     peers = [
