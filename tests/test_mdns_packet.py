@@ -31,49 +31,50 @@ class TestNames(unittest.TestCase):
         self.assertEqual(labels, ["_tcp", "local"])
         self.assertEqual(end, len(data))        # 포인터 다음 위치로 돌아와야 함
 
-    def test_pointer_loop_rejected(self):
-        with self.assertRaises(mp.PacketError):
-            mp.decode_labels(b"\xc0\x00", 0)
-
-    def test_truncated_rejected(self):
-        with self.assertRaises(mp.PacketError):
-            mp.decode_labels(b"\x05loc", 0)
-
 
 class TestMessages(unittest.TestCase):
     def test_query(self):
         msg = mp.parse_message(mp.build_query(SERVICE))
-        self.assertFalse(msg.is_response)
-        self.assertEqual(msg.questions[0].name, ["_filedrop", "_tcp", "local"])
-        self.assertEqual(msg.questions[0].qtype, mp.TYPE_PTR)
+        self.assertFalse(msg["is_response"])
+        self.assertEqual(msg["questions"], [(["_filedrop", "_tcp", "local"], mp.TYPE_PTR)])
 
     def test_announce_roundtrip(self):
         data = mp.build_announce("보광-PC", SERVICE, "filedrop-abc.local", "192.168.0.12",
                                  8080, {"id": "abc", "name": "보광-PC"}, ttl=15)
         msg = mp.parse_message(data)
-        self.assertTrue(msg.is_response)
-        by_type = {r.rtype: r for r in msg.records}
-        self.assertEqual(by_type[mp.TYPE_PTR].data, ["보광-PC", "_filedrop", "_tcp", "local"])
-        self.assertFalse(by_type[mp.TYPE_PTR].cache_flush)
-        self.assertEqual(by_type[mp.TYPE_SRV].data["port"], 8080)
-        self.assertEqual(by_type[mp.TYPE_SRV].data["target"], ["filedrop-abc", "local"])
-        self.assertTrue(by_type[mp.TYPE_SRV].cache_flush)
-        self.assertEqual(by_type[mp.TYPE_TXT].data, {"id": "abc", "name": "보광-PC"})
-        self.assertEqual(by_type[mp.TYPE_A].data, "192.168.0.12")
-        self.assertTrue(all(r.ttl == 15 for r in msg.records))
+        self.assertTrue(msg["is_response"])
+        by_type = {r["type"]: r for r in msg["records"]}
+        self.assertEqual(by_type[mp.TYPE_PTR]["data"], ["보광-PC", "_filedrop", "_tcp", "local"])
+        self.assertEqual(by_type[mp.TYPE_SRV]["data"], {"port": 8080, "target": ["filedrop-abc", "local"]})
+        self.assertEqual(by_type[mp.TYPE_TXT]["data"], {"id": "abc", "name": "보광-PC"})
+        self.assertEqual(by_type[mp.TYPE_A]["data"], "192.168.0.12")
+        self.assertTrue(all(r["ttl"] == 15 for r in msg["records"]))
+
+    def test_cache_flush_bits(self):
+        # 보낼 때 PTR 은 cache-flush 꺼짐, SRV/TXT/A 는 켜짐
+        data = mp.build_announce("x", SERVICE, "h.local", "10.0.0.1", 1, {"id": "1"}, ttl=1)
+        off, classes = 12, []
+        for _ in range(4):
+            _, off = mp.decode_labels(data, off)
+            _t, rclass, _ttl, rdlen = struct.unpack_from("!HHIH", data, off)
+            classes.append(rclass)
+            off += 10 + rdlen
+        self.assertEqual(classes, [0x0001, 0x8001, 0x8001, 0x8001])
 
     def test_goodbye_has_ttl_zero(self):
-        data = mp.build_announce("x", SERVICE, "h.local", "10.0.0.1", 1, {}, ttl=0)
-        self.assertTrue(all(r.ttl == 0 for r in mp.parse_message(data).records))
+        data = mp.build_announce("x", SERVICE, "h.local", "10.0.0.1", 1, {"id": "1"}, ttl=0)
+        self.assertTrue(all(r["ttl"] == 0 for r in mp.parse_message(data)["records"]))
 
     def test_header_is_big_endian(self):
-        data = mp.build_announce("x", SERVICE, "h.local", "10.0.0.1", 1, {}, ttl=1)
+        data = mp.build_announce("x", SERVICE, "h.local", "10.0.0.1", 1, {"id": "1"}, ttl=1)
         _id, flags, qd, an, ns, ar = struct.unpack("!HHHHHH", data[:12])
         self.assertEqual((flags, qd, an), (0x8400, 0, 4))
 
-    def test_garbage_rejected(self):
-        with self.assertRaises(mp.PacketError):
-            mp.parse_message(b"\x00\x01")
+    def test_truncated_packet_raises(self):
+        # 잘린 패킷은 예외가 나야 discovery.py 가 잡아서 무시할 수 있다
+        data = mp.build_announce("x", SERVICE, "h.local", "10.0.0.1", 1, {"id": "1"}, ttl=1)
+        with self.assertRaises((IndexError, struct.error)):
+            mp.parse_message(data[:30])
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ import config
 import mdns_packet as mp
 
 
-def local_ip() -> str:
+def local_ip():
     """기본 경로로 나가는 인터페이스의 IP. UDP connect 는 패킷을 보내지 않는다."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -39,71 +39,57 @@ def local_ip() -> str:
 
 
 class Discovery:
-    def __init__(self, name: str, http_port: int, *, peer_id: str | None = None,
-                 ip: str | None = None, group: str = config.MDNS_GROUP,
-                 mdns_port: int = config.MDNS_PORT, on_change=None):
-        self.name = name.replace(".", "-")[:60] or "peer"   # '.' 은 라벨 구분자라 쓸 수 없음
+    def __init__(self, name, http_port, ip=None):
+        self.name = name.replace(".", "-")        # '.' 은 라벨 구분자라 이름에 쓸 수 없음
         self.http_port = http_port
-        self.id = peer_id or uuid.uuid4().hex[:12]
+        self.id = uuid.uuid4().hex[:12]           # 내 패킷을 내가 받았을 때 걸러 내는 용도
         self.ip = ip or local_ip()
-        self.group = group
-        self.mdns_port = mdns_port
-        self.on_change = on_change                # 피어 목록이 바뀌면 호출 (UI 갱신용)
-
         self.service = config.SERVICE_TYPE
         self.host = f"filedrop-{self.id}.local"   # 호스트 이름이 겹치지 않게 id 를 넣음
 
-        self._lock = threading.Lock()
-        self._peers: dict[str, dict] = {}         # 인스턴스 이름(소문자) -> 피어 정보
-        self._srv: dict[str, dict] = {}           # 레코드 캐시 (여러 패킷에 나뉘어 와도 합칠 수 있게)
-        self._txt: dict[str, dict] = {}
-        self._a: dict[str, str] = {}
-        self._running = False
-        self._sock: socket.socket | None = None
-        self._threads: list[threading.Thread] = []
+        self.lock = threading.Lock()
+        self.peer_table = {}                      # 인스턴스 이름 -> 피어 정보
+        self.running = False
+        self.sock = None
 
     # ------------------------------------------------------------ 공개 API
 
-    def start(self) -> None:
-        self._sock = self._open_socket()
-        self._running = True
-        for target in (self._recv_loop, self._announce_loop):
-            t = threading.Thread(target=target, daemon=True)
-            t.start()
-            self._threads.append(t)
-        self._send(mp.build_query(self.service))
-        self._announce()
+    def start(self):
+        self.sock = self.open_socket()
+        self.running = True
+        threading.Thread(target=self.recv_loop, daemon=True).start()
+        threading.Thread(target=self.announce_loop, daemon=True).start()
+        self.send(mp.build_query(self.service))
+        self.announce()
 
-    def stop(self) -> None:
-        if not self._running:
+    def stop(self):
+        if not self.running:
             return
-        self._announce(ttl=0)                      # goodbye
-        self._running = False
-        for t in self._threads:
-            t.join(timeout=2)
-        self._sock.close()
+        self.announce(ttl=0)                       # goodbye
+        self.running = False
+        self.sock.close()
 
-    def peers(self) -> list[dict]:
-        """[{"name", "ip", "port", "id", "last_seen"}, ...] 이름순"""
-        with self._lock:
-            return sorted((dict(p) for p in self._peers.values()), key=lambda p: p["name"])
+    def peers(self):
+        """[{"name", "ip", "port", "id", "last_seen", "ttl"}, ...] 이름순 복사본"""
+        with self.lock:
+            return sorted((dict(p) for p in self.peer_table.values()), key=lambda p: p["name"])
 
     # ------------------------------------------------------------ 소켓
 
-    def _open_socket(self) -> socket.socket:
+    def open_socket(self):
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
         # 같은 포트를 다른 프로그램(OS 의 mDNS 서비스, 같은 PC 의 두 번째 피어)과 함께 쓰기 위해
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         if hasattr(socket, "SO_REUSEPORT"):        # macOS/Linux 에만 있음
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
         # Windows 는 멀티캐스트 그룹 주소로 bind 할 수 없어 모든 주소("")로 bind
-        s.bind(("", self.mdns_port))
+        s.bind(("", config.MDNS_PORT))
 
         iface = socket.inet_aton(self.ip)
         # 그룹 가입: 이 인터페이스로 들어오는 224.0.0.251 패킷을 받겠다 (IGMP Join 이 나감)
-        mreq = struct.pack("4s4s", socket.inet_aton(self.group), iface)
+        mreq = struct.pack("4s4s", socket.inet_aton(config.MDNS_GROUP), iface)
         s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
-        # 보낼 때 쓸 인터페이스 (랜카드가 여러 개인 PC 대비)
+        # 보낼 때 쓸 인터페이스 (가상 어댑터가 있는 Windows PC 대비)
         s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, iface)
         # RFC 6762 11장: mDNS 는 IP TTL 255 로 보낸다. 224.0.0.0/24 는 링크 로컬이라 라우터를 넘지 않음
         s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
@@ -113,113 +99,96 @@ class Discovery:
         s.settimeout(1.0)
         return s
 
-    def _send(self, data: bytes) -> None:
+    def send(self, data):
         try:
-            self._sock.sendto(data, (self.group, self.mdns_port))
+            self.sock.sendto(data, (config.MDNS_GROUP, config.MDNS_PORT))
         except OSError as e:
             print(f"[discovery] 송신 실패: {e}")
 
-    def _announce(self, ttl: int = config.RECORD_TTL) -> None:
+    def announce(self, ttl=config.RECORD_TTL):
         txt = {"id": self.id, "name": self.name}
-        self._send(mp.build_announce(self.name, self.service, self.host,
-                                     self.ip, self.http_port, txt, ttl))
+        self.send(mp.build_announce(self.name, self.service, self.host,
+                                    self.ip, self.http_port, txt, ttl))
 
     # ------------------------------------------------------------ 스레드
 
-    def _announce_loop(self) -> None:
-        next_at = time.monotonic() + config.ANNOUNCE_INTERVAL
-        while self._running:
+    def announce_loop(self):
+        """ANNOUNCE_INTERVAL 마다 알리고, 오래된 피어를 지운다."""
+        next_at = time.time() + config.ANNOUNCE_INTERVAL
+        while self.running:
             time.sleep(0.5)
-            if time.monotonic() >= next_at:
-                self._announce()
-                next_at = time.monotonic() + config.ANNOUNCE_INTERVAL
-            self._expire()
+            if time.time() >= next_at:
+                self.announce()
+                next_at = time.time() + config.ANNOUNCE_INTERVAL
+            self.expire()
 
-    def _recv_loop(self) -> None:
-        while self._running:
+    def recv_loop(self):
+        while self.running:
             try:
-                data, addr = self._sock.recvfrom(9000)
+                data, addr = self.sock.recvfrom(9000)
             except socket.timeout:
                 continue
             except OSError:
                 break                               # stop() 에서 소켓이 닫힘
             try:
                 msg = mp.parse_message(data)
-            except mp.PacketError:
+            except (IndexError, struct.error, OSError):
                 continue                            # 깨진 패킷은 무시
-            if msg.is_response:
-                self._handle_response(msg)
+            if msg["is_response"]:
+                self.handle_response(msg)
             else:
-                self._handle_query(msg)
+                self.handle_query(msg)
 
     # ------------------------------------------------------------ 처리
 
-    def _handle_query(self, msg: mp.Message) -> None:
-        service_l = mp.split_name(self.service)
-        for q in msg.questions:
-            if q.qtype in (mp.TYPE_PTR, mp.TYPE_ANY) and mp.same_name(q.name, service_l):
-                self._announce()
+    def handle_query(self, msg):
+        """누가 우리 서비스를 찾으면 바로 알림으로 응답"""
+        for name, qtype in msg["questions"]:
+            if qtype == mp.TYPE_PTR and ".".join(name) == self.service:
+                self.announce()
                 return
 
-    def _handle_response(self, msg: mp.Message) -> None:
-        service_l = mp.split_name(self.service)
-        now = time.monotonic()
-        changed = False
-        with self._lock:
-            # 1) 고유 레코드(SRV/TXT/A)는 캐시에 먼저 넣는다
-            for r in msg.records:
-                key = ".".join(r.name).lower()
-                if r.rtype == mp.TYPE_SRV:
-                    self._srv[key] = r.data
-                elif r.rtype == mp.TYPE_TXT:
-                    self._txt[key] = r.data
-                elif r.rtype == mp.TYPE_A:
-                    self._a[key] = r.data
-            # 2) 우리 서비스의 PTR 이 가리키는 인스턴스마다 피어를 갱신
-            for r in msg.records:
-                if r.rtype != mp.TYPE_PTR or not mp.same_name(r.name, service_l):
-                    continue
-                inst = ".".join(r.data).lower()
-                if r.ttl == 0:                                  # goodbye
-                    if self._peers.pop(inst, None):
-                        changed = True
-                    continue
-                peer = self._build_peer(inst, r.data[0], now, r.ttl)
-                if peer is None or peer["id"] == self.id:      # 정보 부족 / 나 자신
-                    continue
-                old = self._peers.get(inst)
-                if old is None or any(old[k] != peer[k] for k in ("name", "ip", "port")):
-                    changed = True
-                self._peers[inst] = peer
-        if changed:
-            self._notify()
+    def handle_response(self, msg):
+        # 1) 이 패킷의 레코드를 종류별로 모은다 (키: 이름 문자열)
+        ptrs, srv, txt, a = [], {}, {}, {}
+        for r in msg["records"]:
+            key = ".".join(r["name"])
+            if r["type"] == mp.TYPE_PTR and key == self.service:
+                ptrs.append(r)
+            elif r["type"] == mp.TYPE_SRV:
+                srv[key] = r["data"]
+            elif r["type"] == mp.TYPE_TXT:
+                txt[key] = r["data"]
+            elif r["type"] == mp.TYPE_A:
+                a[key] = r["data"]
 
-    def _build_peer(self, inst: str, label: str, now: float, ttl: int) -> dict | None:
-        srv = self._srv.get(inst)
-        if not srv:
-            return None
-        ip = self._a.get(".".join(srv["target"]).lower())
-        if not ip:
-            return None
-        txt = self._txt.get(inst, {})
-        return {"name": txt.get("name", label), "ip": ip, "port": srv["port"],
-                "id": txt.get("id", inst), "last_seen": now, "ttl": ttl}
+        # 2) PTR -> SRV -> A 순서로 따라가 피어 정보를 만든다
+        with self.lock:
+            for r in ptrs:
+                inst = ".".join(r["data"])
+                if r["ttl"] == 0:                   # goodbye
+                    self.peer_table.pop(inst, None)
+                    continue
+                if inst not in srv:
+                    continue
+                ip = a.get(".".join(srv[inst]["target"]))
+                info = txt.get(inst, {})
+                if ip is None or info.get("id") == self.id:   # 정보 부족 / 나 자신
+                    continue
+                self.peer_table[inst] = {
+                    "name": info.get("name", r["data"][0]), "ip": ip,
+                    "port": srv[inst]["port"], "id": info.get("id", inst),
+                    "last_seen": time.time(), "ttl": r["ttl"],
+                }
 
-    def _expire(self) -> None:
-        now = time.monotonic()
-        with self._lock:
-            dead = [k for k, p in self._peers.items() if now - p["last_seen"] > p["ttl"]]
-            for k in dead:
-                del self._peers[k]
-        if dead:
-            self._notify()
-
-    def _notify(self) -> None:
-        if self.on_change:
-            try:
-                self.on_change(self.peers())
-            except Exception as e:                  # UI 쪽 오류가 수신 스레드를 죽이지 않게
-                print(f"[discovery] on_change 오류: {e}")
+    def expire(self):
+        """TTL 동안 알림이 없던 피어(강제 종료 등)를 지운다."""
+        now = time.time()
+        with self.lock:
+            for inst in list(self.peer_table):
+                p = self.peer_table[inst]
+                if now - p["last_seen"] > p["ttl"]:
+                    del self.peer_table[inst]
 
 
 # ---------------------------------------------------------------- 단독 실행
@@ -229,21 +198,17 @@ def main():
     ap.add_argument("--name", default=socket.gethostname())
     ap.add_argument("--port", type=int, default=config.HTTP_PORT, help="알릴 HTTP 포트")
     ap.add_argument("--ip", help="사용할 인터페이스 IP (자동 감지가 틀릴 때)")
-    ap.add_argument("--mdns-port", type=int, default=config.MDNS_PORT,
-                    help="5353 이 막혔을 때 다른 포트로 테스트")
     args = ap.parse_args()
 
-    def show(peers):
-        print(f"\n[{time.strftime('%H:%M:%S')}] 피어 {len(peers)}개")
-        for p in peers:
-            print(f"  - {p['name']:<20} {p['ip']}:{p['port']}  (id={p['id']})")
-
-    d = Discovery(args.name, args.port, ip=args.ip, mdns_port=args.mdns_port, on_change=show)
+    d = Discovery(args.name, args.port, ip=args.ip)
     d.start()
-    print(f"'{d.name}' 알리는 중 ({d.ip}, id={d.id}, mDNS {d.group}:{d.mdns_port}). Ctrl+C 종료")
+    print(f"'{d.name}' 알리는 중 ({d.ip}, id={d.id}). Ctrl+C 종료")
     try:
         while True:
-            time.sleep(1)
+            time.sleep(2)
+            peers = d.peers()
+            print(f"[{time.strftime('%H:%M:%S')}] 피어 {len(peers)}개: "
+                  + ", ".join(f"{p['name']}({p['ip']}:{p['port']})" for p in peers))
     except KeyboardInterrupt:
         pass
     finally:
