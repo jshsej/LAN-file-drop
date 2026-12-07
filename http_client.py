@@ -1,6 +1,6 @@
 # http_client.py 담당(김인하) : TCP 연결로 HTTP 요청 전달, 파일 다운로드, 이어 받기, 무결성 검사 수행하는 파일이며 송신쪽, 수신쪽 둘 다 사용
 
-# ------ <라이브러리 가져다 사용> ------
+
 import hashlib   # 파일 내용 SHA-256 값 계산을 위해 사용
 import json    # JSON 변환 및 json 파일 읽기 위해 사용
 import re   # 파일 ID, 이름, HTTP 범위의 형식 검사를 위해 사용
@@ -13,12 +13,12 @@ from pathlib import Path   # 운영체제에 상관 없이 파일 및 폴더 경
 from config import CHUNK_SIZE, HTTP_PORT, SHARE_DIR    # config 설정에서 chunk size, 기본 http port, 공유 폴더를 가져온다.
 from http_common import recv_headers, parse_request as parse_headers   # HTTP 헤더 수신 함수를 가져오기 위해 사용
 
-TIMEOUT = 10   # TCP 연결 및 송수신 작업의 기본 대기 시간은 10초
-OFFER_TIMEOUT = 40  # 사용자가 수락 창에 응답할 시간을 확보하기 위해 대기 시간은 40초로 설정
-MAX_RETRIES = 5    # 다운로드 연결 재시도 횟수를 최대 5번으로 설정
-RETRY_DELAY = 1    # 연결 실패 후 다음 시도까지 기다릴 시간
+TIMEOUT = 10   # TCP 연결 및 송수신 작업의 기본 대기 시간(10초로 정의)
+OFFER_TIMEOUT = 40  # 사용자가 수락 창에 응답할 시간을 확보하기 위해 대기 시간(40초로 설정)
+MAX_RETRIES = 5    # 다운로드 연결 재시도 횟수(최대 5로 설정)
+RETRY_DELAY = 1    # 연결 실패 후 다음 시도까지 기다릴 시간(1로 설정)
 
-# ------ <파일 검사와 복구 정보 저장> ------
+# 파일 검사
 def file_sha256(path):   # 파일의 sha-256을 계산하는 함수
     digest = hashlib.sha256()    # 파일 내용을 차례로 반영할 sha-256 계산 객체 제작
     with open(path, "rb") as file:   # binary 읽기 모드로 읽기
@@ -55,7 +55,7 @@ def save_state(path, state):   # 이어 받기에 필요한 정보를 저장하�
     temp.replace(path)  # 임시 파일로 기존 json 파일 교체
 
 
-# ------ <TCP 연결과 HTTP 요청> ------
+# TCP 연결 및 HTTP 요청 관련
 def request(ip, port, method, path, body=b"", headers=None, timeout=TIMEOUT):   # HTTP 요청 보내는 함수
     conn = socket.socket(socket.AF_INET, socket.SOCK_STREAM)   # TCP 소켓 생성
     try:
@@ -78,7 +78,6 @@ def request(ip, port, method, path, body=b"", headers=None, timeout=TIMEOUT):   
         raise
 
 
-# ------ <클라이언트 상태와 UI 연결> ------
 class FileClient:   # 오퍼 전송, 파일 다운로드, 이어 받기를 관리하는 클래스
     def __init__(self, name, port=HTTP_PORT, share_dir=SHARE_DIR, download_dir="downloads",
                  on_progress=None, on_status=None):
@@ -92,7 +91,7 @@ class FileClient:   # 오퍼 전송, 파일 다운로드, 이어 받기를 관�
         self.stopped = threading.Event()   # 프로그램 종료를 다른 작업 thread에게 알리는 역할
         self._lock, self._active = threading.Lock(), set()   # 공유 정보의 동시 변경을 막는 잠금 및 현재 다운로드 중인 파일 ID 집합 제작
 
-    # ------ <파일 준비와 오퍼 전송> ------
+    # 파일 전송 관련
     def send_file(self, peer, path):   # 파일 전송 함수
         path, file_id = Path(path), uuid.uuid4().hex   # 파일 경로 저장 및 고유 파일 ID 제작
         shared = self.share_dir / file_id   # 공유 폴더 안에서 전송용 복사본 경로 제작
@@ -114,7 +113,7 @@ class FileClient:   # 오퍼 전송, 파일 다운로드, 이어 받기를 관�
         self.on_status(f"{peer['name']}님이 수락했습니다. 상대가 파일을 내려받습니다.")
         return True
 
-    # ------ <수신할 파일 및 이전 복구 정보 준비> ------
+    # 수신할 파일, 이전에 수신한 정보 있는지 확인
     def receive_file(self, ip, port, offer):   # 파일을 다운로드 하는 함수
         offer = validate_offer(offer)   # 오퍼 검사
         file_id, name, size = offer["file_id"], offer["name"], offer["size"]   # 파일 id, 파일의 원래 이름, 전체 크기 저장
@@ -138,14 +137,14 @@ class FileClient:   # 오퍼 전송, 파일 다운로드, 이어 받기를 관�
                 try: 
                     self._download(ip, port, offer, part, meta, state)  # part 크기부터 HTTP 요청 및 파일 수신 수행
                     break
-                except OSError as error:   # OSError가 발생한 경우
+                except OSError as error:
                     if attempt == MAX_RETRIES - 1:    # 최대 시도 횟수를 벗어났는지 확인
                         raise
                     self.on_status(f"연결 중단: {error} · {RETRY_DELAY}초 후 이어받기")   # 연결 중단 발생 시 언제부터 다시 이어 받을지 알리기
                     if self.stopped.wait(RETRY_DELAY):
                         return None
 
-            # ------ <파일 검증 및 완료 처리 수행> ------
+            # 파일 검증 수행
             self.on_status(f"{name} SHA-256 검사 중...")   # 다운로드한 파일의 sha-256 검사
             if part.stat().st_size != size or file_sha256(part) != offer["sha256"]:
                 raise ValueError("SHA-256 불일치: 원본 변경 또는 손상입니다. 다시 전송을 요청하세요.")   # 검사에서 잘못된 부분을 찾은 경우 파일을 저장하지 않고 오류를 발생하도록 한다.
@@ -167,7 +166,7 @@ class FileClient:   # 오퍼 전송, 파일 다운로드, 이어 받기를 관�
             with self._lock:   # 파일 보내기가 완료 되었으니 현재 다운로드 목록 변경
                 self._active.discard(file_id)   # 목록에서 file id 제거
 
-    # ------ <이어 받을 위치 정하기 & GET 요청 보내기> ------
+    # 파일 받기 관련
     def _download(self, ip, port, offer, part, meta, state):   # TCP 연결로 파일의 남은 내용을 받는 함수
         file_id, name, size = offer["file_id"], offer["name"], offer["size"]   # 요청에 사용할 파일 id, 이름, 전체 크기 읽기
         offset = part.stat().st_size if part.exists() else 0   # part가 이미 있으면 실제 저장된 크기를 이어 받기 위치로 사용
@@ -182,7 +181,7 @@ class FileClient:   # 오퍼 전송, 파일 다운로드, 이어 받기를 관�
             headers["If-Range"] = etag   # 이전 etag를 If-range에 넣어 원본의 남은 구간만 요청
         conn, status, fields, rest = request(ip, port, "GET", f"/files/{file_id}", headers=headers)   # 송신자 파일 서버에 새 TCP 연결 만들고 GET 요청 보내기
         try:
-            # ------ <응답 상태 및 파일 범위 검사> ------
+            # 응답과 파일 상태 검사
             length = int(fields.get("content-length", "-1"))   # HTTP 응답 본문의 content-length를 읽기
             if "transfer-encoding" in fields or length < 0:
                 raise ValueError("Content-Length가 있는 응답이 필요합니다.")   # content-length 관련 처리
@@ -204,7 +203,7 @@ class FileClient:   # 오퍼 전송, 파일 다운로드, 이어 받기를 관�
             if len(rest) > length:   # 응답 본문이 긴 경우 처리
                 raise ValueError("응답 본문이 Content-Length를 넘었습니다.")
 
-            # ------ <실제 본문 .part에 작성 및 진행률 갱신> ------
+            # 진행률 갱신하기
             with part.open("ab" if offset else "wb") as output:   # 이어 받는 위치가 있는 경우 추가 모드, 없는 경우 쓰기 모드
                 state["etag"] = fields.get("etag", "")   # 이번 응답의 etag 값을 다음에 사용할 복구 정보에 저장
                 save_state(meta, state)  # 임시 파일을 초기화한 뒤 새로운 etag를 기록
@@ -224,7 +223,7 @@ class FileClient:   # 오퍼 전송, 파일 다운로드, 이어 받기를 관�
         finally:
             conn.close()   # TCP 소켓 닫기
 
-    # ------ <프로그램 재실행 시 복구 및 종료> ------
+    # 복구 및 종료
     def resume_pending(self):      # 이전 실행에서 완료 못한 다운로드를 찾아 다시 시작하는 함수
         for meta in self.download_dir.glob("*.part.json"):   # 복구 정보 파일 찾기
             try:
@@ -237,5 +236,5 @@ class FileClient:   # 오퍼 전송, 파일 다운로드, 이어 받기를 관�
             except (OSError, ValueError, KeyError) as error:   # 에러 처리
                 self.on_status(f"복구 정보 확인 필요: {meta.name} · {error}")
 
-    def stop(self):   # 종료 신호 켜서 수신 반복 및 재접속 대기 작업을 끝내도록 한다.
+    def stop(self):   # 종료 신호 켜서 수신 반복 및 재접속 대기 작업을 끝내도록 하는 stop 함수
         self.stopped.set()
