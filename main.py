@@ -1,6 +1,5 @@
-# main.py 담당(김인하) : A의 화면·기기 발견과 B의 HTTP 서버를 연결하는 파일
+# main.py 담당(김인하) : 화면·기기 발견과 HTTP 서버를 연결하는 파일
 
-# ------ <라이브러리 및 다른 파일에 정의된 함수 가져와 사용> ------
 import argparse   # --name, --port 같은 옵션 해석을 위해 argparse 사용
 import json     # HTTP 본문 json 데이터 처리
 import socket    # TCP 소켓 제작
@@ -15,8 +14,7 @@ from http_client import FileClient, validate_offer    # 파일 송수신 클래�
 from http_common import recv_headers, parse_request   # HTTP 헤더 수신 함수, request 해석 함수 사용을 위함.
 from ui import FileDropUI    # 보광이가 Tkinter로 제작한 ui를 사용하기 위함. 
 
-
-# ------ <TCP 서버 관련> ------
+# TCP 서버 관련된 부분
 class FileServer:  # FileServer 클래스 정의(TCP 서버 소켓과 연결 처리 기능을 묶기 위함.)
     def __init__(self, client, port=config.HTTP_PORT, host="0.0.0.0", on_offer=None):
         self.client = client     # 수락한 파일의 다운로드 및 진행률 처리 연결을 위해 FileClient 객체 저장
@@ -41,7 +39,7 @@ class FileServer:  # FileServer 클래스 정의(TCP 서버 소켓과 연결 처
         self.running = False  # 실행 상태를 False로 변경
         self.sock.close()   # 소켓을 닫고 포트를 해제한다.
 
-    # ------ <연결 관련 포트 번호 및 주소 받아 연결> ------
+    # 포트 번호 및 주소를 받아 연결하기
     def _accept_loop(self):   # 새 TCP 연결 반복해서 받는 함수 정의
         while self.running:   # TCP 접속 상태가 True인 동안
             try:
@@ -52,7 +50,6 @@ class FileServer:  # FileServer 클래스 정의(TCP 서버 소켓과 연결 처
                 break
             threading.Thread(target=self._handle_client, args=(conn, addr), daemon=True).start()   # 수락한 연결을 처리하는 새 thread를 만들고 conn과 addr을 handle_client로 전달
 
-    # ------ <GET은 B로, POST는 수락 창으로 연결> ------
     def _handle_client(self, conn, addr):    # 접속한 client의 HTTP 요청 처리 함수
         with conn:  # 정상 처리, 오류 등 어떤 경로로 끝나도 자동으로 통신 소켓을 닫도록 with 사용
             try:
@@ -84,7 +81,7 @@ class FileServer:  # FileServer 클래스 정의(TCP 서버 소켓과 연결 처
             except OSError as error:     # 연결 끊김, 시간 초과 등의 소켓 오류를 처리한다.
                 self.client.on_status(f"HTTP 연결 종료: {error}")
 
-    # ------ <Json 본문 처리> ------
+    # JSON 본문 검사 관련
     def _read_offer(self, conn, headers, rest):    # JSON 본문 검사 후 검사한 정보를 반환하는 함수
         length = int(headers.get("content-length", "0"))    # Content-length 값을 정수로 읽고, 헤더가 없는 경우 길이를 0으로 반환
         if not 0 < length <= 64 * 1024 or "transfer-encoding" in headers:    # 본문의 길이를 확인하고 지원하지 않는 방식은 거절
@@ -98,7 +95,7 @@ class FileServer:  # FileServer 클래스 정의(TCP 서버 소켓과 연결 처
         return validate_offer(json.loads(body.decode("utf-8")))   # 본문을 UTF-8과 Python 자료로 변환한다. 이후 validate_offer 함수를 사용해 파일 id, 이름, 크기 등을 검사해 dict를 반환한다.
 
 
-# ------ <전체 프로그램 실행> ------
+# 전체 프로그램 실행을 위한 main() 함수
 def main():
     parser = argparse.ArgumentParser(description="LAN 파일 드롭을 실행합니다.")    # 실행 옵션을 해석하고 도움말을 제공하는 객체를 만든다.
     parser.add_argument("--name", default=socket.gethostname(), help="표시할 기기 이름")    # 표시할 기기의 이름을 입력 받는다. 생략하는 경우 host 이름을 사용한다.

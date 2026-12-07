@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent
 
 
 def main():
-    # ------ <명령 선택> ------
+    # 명령 선택
     parser = argparse.ArgumentParser(description="LAN File Drop 문법 검사와 실행")
     parser.add_argument("command", nargs="?", default="build", choices=("build", "run", "test"))
     parser.add_argument("args", nargs=argparse.REMAINDER, help="run 뒤에 main.py 실행 옵션을 넣는다.")
@@ -20,7 +20,7 @@ def main():
     if args.command != "run" and args.args:
         parser.error("추가 옵션은 run 명령에서만 사용할 수 있습니다.")
 
-    # ------ <문법 검사> ------
+    # 문법 검사하기
     if args.command in ("build", "run"):
         try:
             for source in sorted(ROOT.glob("*.py")):
@@ -32,7 +32,7 @@ def main():
     if args.command == "build":
         return 0
 
-    # ------ <프로그램 실행 또는 테스트> ------
+    # 프로그램 실행 및 테스트
     if args.command == "run":
         command = [sys.executable, "main.py", *args.args]
     else:
