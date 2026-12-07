@@ -66,7 +66,7 @@ class FileServer:  # FileServer 클래스 정의(TCP 서버 소켓과 연결 처
                     with self.client._lock:      # 다른 송신 thread가 파일 정보를 변경하는 동안 안전한 조회를 위해 잠금
                         name = self.client.files.get(file_id, {}).get("name", file_id)  # file id에 등록된 원래 이름을 조회, 없는 경우 표시 이름을 file_id로 하도록 함.
                     progress = lambda done, total: self.client.on_progress("send-" + file_id, f"↑ {name}", done, total)     # B가 전송하는 전송량을 A의 진행률 함수에 mapping 진행.  send-file_id를 통해 송신 진행률을 알 수 있다.
-                    server.handle_get_file(conn, path, headers, self.client.share_dir, progress)    # GET 처리 함수에 소켓, 경로, 요펑 헤더, 진행률 등을 전닳하여 실제 파일을 보내도록 한다.
+                    server.handle_get_file(conn, path, headers, self.client.share_dir, progress)    # GET 처리 함수에 소켓, 경로, 요청 헤더, 진행률 등을 전달하여 실제 파일을 보내도록 한다.
                 elif method == "POST" and path == "/offer":    # 파일 전송인 POST 요청인지 확인
                     offer = self._read_offer(conn, headers, rest)    # JSON 본문 검사 후 파일 형식을 확인함.
                     accepted = self.on_offer(offer)    # 앞서 클래스에서 정의한 함수를 호출해 사용자에게 파일을 받을지 묻고 결과를 저장
@@ -87,7 +87,7 @@ class FileServer:  # FileServer 클래스 정의(TCP 서버 소켓과 연결 처
     # ------ <Json 본문 처리> ------
     def _read_offer(self, conn, headers, rest):    # JSON 본문 검사 후 검사한 정보를 반환하는 함수
         length = int(headers.get("content-length", "0"))    # Content-length 값을 정수로 읽고, 헤더가 없는 경우 길이를 0으로 반환
-        if not 0 < length <= 64 * 1024 or "transfer-encoding" in headers:    # 본문의 길이를 확인하고 지원하지 않는 방식은 거정한다.
+        if not 0 < length <= 64 * 1024 or "transfer-encoding" in headers:    # 본문의 길이를 확인하고 지원하지 않는 방식은 거절
             raise ValueError("잘못된 오퍼 본문 길이입니다.")
         body = rest[:length]    # 본문 byte를 필요한 길이만큼 사용
         while len(body) < length:    # 본문을 Content-length 길이만큼 받을 수 있을 때까지 반복
@@ -102,14 +102,14 @@ class FileServer:  # FileServer 클래스 정의(TCP 서버 소켓과 연결 처
 def main():
     parser = argparse.ArgumentParser(description="LAN 파일 드롭을 실행합니다.")    # 실행 옵션을 해석하고 도움말을 제공하는 객체를 만든다.
     parser.add_argument("--name", default=socket.gethostname(), help="표시할 기기 이름")    # 표시할 기기의 이름을 입력 받는다. 생략하는 경우 host 이름을 사용한다.
-    parser.add_argument("--port", type=int, default=config.HTTP_PORT, help="HTTP 포트")    # HTTP 포트를 정수로 입력 받는다. 생략하면 기본값 8080을 서용한다.
+    parser.add_argument("--port", type=int, default=config.HTTP_PORT, help="HTTP 포트")    # HTTP 포트를 정수로 입력 받는다. 생략하면 기본값 8080을 사용한다.
     parser.add_argument("--ip", help="기기 발견에 사용할 로컬 IPv4 주소")      # UDP로 기기 발견 시 자신의 로컬 IPv4 주소를 선택할 수 있도록 한다.
     parser.add_argument("--download-dir", default="downloads", help="받은 파일 저장 폴더")    # 받은 파일을 저장할 폴더의 이름을 입력 받는다.
     args = parser.parse_args()     # 명령행 옵션을 해석하여 args에 저장
-    base = Path(__file__).resolve().parent   # main.py가 있는 프로젝트 폴더를 기쥰 경로로 정한다.
-    client = FileClient(args.name, share_dir=base / config.SHARE_DIR, download_dir=base / args.download_dir)   # http_client에서 정의한 클래스 객페를 만들고 공유 폴더와 다운로드 폴더를 프로젝트 경로에 연결한다.
+    base = Path(__file__).resolve().parent   # main.py가 있는 프로젝트 폴더를 기준 경로로 정한다.
+    client = FileClient(args.name, share_dir=base / config.SHARE_DIR, download_dir=base / args.download_dir)   # http_client에서 정의한 클래스 객체를 만들고 공유 폴더와 다운로드 폴더를 프로젝트 경로에 연결한다.
     http = FileServer(client, args.port)     # 	지정한 HTTP 포트로 TCP 서버 객체를 만들고 바인딩과 접속 대기를 준비한다.
-    client.port = http.port    # TCP 서버에 실제로 배정된 포트를 클라이언트에 저장헤, 오퍼에 올바른 서버 포트를 넣도록 한다.
+    client.port = http.port    # TCP 서버에 실제로 배정된 포트를 클라이언트에 저장해, 오퍼에 올바른 서버 포트를 넣도록 한다.
     discovery = Discovery(args.name, http.port, ip=args.ip)    # 기기 이름, 실제 HTTP 포트, 선택한 로컬 IP를 이용해 UDP 기기 발견 객체를 만든다.
 
     def close():   # UI 종료나 예외처리를 통한 종료에서 사용할 정리 함수
